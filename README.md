@@ -1,12 +1,12 @@
 <div align="center">
 
-# Sourabh · Digital Hardware Design
+# Sourabh
 
-### I’m building an H.265 video decoder for FPGA.
+**Digital design　 /　 SystemC　 /　 Hardware verification**
 
-![SystemC](https://img.shields.io/badge/SystemC-2.3.4-56F3CE?style=for-the-badge&labelColor=101B2D)
-![UVM SystemC](https://img.shields.io/badge/UVM--SystemC-1.0--beta6-98B9FF?style=for-the-badge&labelColor=101B2D)
-![FPGA](https://img.shields.io/badge/FPGA-Planned-FFC477?style=for-the-badge&labelColor=101B2D)
+I’m designing an HEVC All-Intra video decoder for FPGA.
+
+[Architecture](#decoder-architecture)　 · 　[Verification](#verification-results)　 · 　[Design notes](#design-notes)　 · 　[FPGA roadmap](#fpga-roadmap)
 
 </div>
 
@@ -14,105 +14,154 @@
 
 ## HEVC All-Intra Decoder
 
-**H.265 Main profile**　/　**8-bit YUV 4:2:0**　/　**SystemC**
+![SystemC](https://img.shields.io/badge/SystemC-2.3.4-5EEAD4?style=flat-square&labelColor=142333)
+![UVM-SystemC](https://img.shields.io/badge/UVM--SystemC-1.0--beta6-93C5FD?style=flat-square&labelColor=142333)
+![Progress](https://img.shields.io/badge/Standalone_blocks-5_of_7-5EEAD4?style=flat-square&labelColor=142333)
+![FPGA](https://img.shields.io/badge/FPGA-Planned-FCD080?style=flat-square&labelColor=142333)
 
-I’m turning a software video decoder into a clocked hardware pipeline.
-One of the trickiest parts is getting pixels back to the predictor
-in time. The next block can need them before the loop filters finish.
+**Can I decode a Full HD picture in five million clock cycles?**
+
+That’s the design budget I’m working toward. At 150 MHz and 30 frames per second, those cycles have to cover everything from accepting the decode command to receiving the final AXI write response.
+
+| Design target | Video format | Frame budget |
+|:---:|:---:|:---:|
+| **1920 × 1080 at 30 fps** | **8-bit YUV 4:2:0** | **5,000,000 cycles** |
+| H.265 Main · I slices | 3,110,400 visible samples per frame | 33.33 ms at 150 MHz |
+
+I’m developing the decoder one hardware block at a time. I use the HEVC Test Model (HM) and a C++ decoder to check the SystemC design before connecting the blocks.
+
+## Decoder architecture
 
 ```mermaid
 flowchart LR
-    A[NAL Frontend] --> B[CABAC]
-    B --> C[Residual<br/>Reconstruction]
-    B --> D[Intra<br/>Prediction]
-    C --> E[Picture<br/>Reconstruction]
-    D --> E
-    E -->|Pre-filter pixels| D
-    E --> F[Deblocking]
-    F --> G[SAO]
+    A["NAL<br/>Frontend"] --> B["CABAC"]
+    B -->|Coefficients| C["Residual<br/>Reconstruction"]
+    B -->|Intra modes| D["Intra<br/>Prediction"]
+    C -->|Residuals| E["Picture<br/>Reconstruction"]
+    D -->|Prediction| E
+    E -->|Reference pixels| D
+    E --> F["Deblocking"]
+    F --> G["SAO"]
 
-    classDef built fill:#102C34,stroke:#56F3CE,color:#DBFFF7,stroke-width:2px
-    classDef current fill:#16335F,stroke:#90B9FF,color:#FFFFFF,stroke-width:3px
-    classDef planned fill:#30261B,stroke:#FFC477,color:#FFE0AC,stroke-dasharray:5 4
+    classDef built fill:#0C3034,stroke:#46D9BB,color:#E0FFF8,stroke-width:2px
+    classDef latest fill:#163360,stroke:#91BFFF,color:#FFFFFF,stroke-width:3px
+    classDef future fill:#30271C,stroke:#FFC477,color:#FFE2AE,stroke-dasharray:5 4
     class A,B,C,D built
-    class E current
-    class F,G planned
+    class E latest
+    class F,G future
 ```
-
-🟢 Implemented　 🔵 Latest block verified　 🟠 Planned
-
-## On the bench · Picture Reconstruction
 
 <div align="center">
 
-### 1,059,552 samples checked
+🟢 Implemented　 · 　🔵 Latest milestone　 · 　🟠 Planned
 
-![Tests](https://img.shields.io/badge/Positive_tests-23%2F23_passed-56F3CE?style=flat-square&labelColor=101B2D)
-![CTUs](https://img.shields.io/badge/CTUs-200-98B9FF?style=flat-square&labelColor=101B2D)
-![Errors](https://img.shields.io/badge/UVM_errors-0-56F3CE?style=flat-square&labelColor=101B2D)
+</div>
+
+The feedback arrow is the part I find most interesting. The next block can need a reconstructed pixel immediately, while the loop filters still need to modify that same pixel for display. I send the original value back to the predictor and give the filters separate access to the stored copy.
+
+## Verification results
+
+### Picture Reconstruction · 23 of 23 positive tests passed
+
+| Samples checked | Coding tree units | Scoreboard checks | UVM errors / fatals |
+|---:|---:|---:|---:|
+| **1,059,552** | **200** | **7,330,152** | **0 / 0** |
 
 Native UVM-SystemC · Seed 1 · December 2026
 
-</div>
-
-I checked every reconstructed sample twice, once as it returned to
-the predictor and again as it left the pixel store. Both paths had
-to match the pre-filter values calculated by HM and the C++ model.
+I checked each sample on the predictor feedback path and again through the loop-filter memory interface. The scoreboard compared the pixel values, component, coordinates and transaction order. The suite also exercised backpressure and alternating memory banks.
 
 <details>
-<summary><b>What broke on the first run?</b></summary>
+<summary><b>Open the verification dashboard for all seven blocks</b></summary>
 
-All 23 tests stopped at the first coding tree unit. The scoreboard
-flagged a busy memory bank as available for writing.
+| Block | Tests passed | Seeds | Status |
+|---|---:|---:|---|
+| NAL Frontend | 25 / 34 per seed | 3 | 🟠 9 cases open |
+| CABAC | 132 / 132 | 3 | 🟢 Passed |
+| Residual Reconstruction | 120 / 120 | 3 | 🟢 Passed |
+| Intra Prediction | 111 / 111 | 3 | 🟢 Passed |
+| Picture Reconstruction | 23 / 23 | 1 | 🔵 Positive suite passed |
+| Deblocking Filter | — | — | Next |
+| Sample Adaptive Offset | — | — | Planned |
 
-The decoder had completed one CTU and offered the next free bank
-on the same clock edge. My scoreboard checked availability before
-recording completion. I corrected the event order and reran the suite.
-All 23 tests passed, including the cases that deliberately stalled
-the filter until both banks filled.
+The counts cover standalone simulations. Nine NAL Frontend scenarios remain open per seed. Full-picture HM comparison and coverage closure are pending.
 
 </details>
 
 <details>
-<summary><b>View results for all seven processing blocks</b></summary>
+<summary><b>How I check a reconstructed picture before filtering</b></summary>
 
-| Processing block | Standalone SystemC results |
-|---|---|
-| NAL Frontend | 25/34 passed per seed · 9 cases open |
-| CABAC | 44/44 passed × 3 seeds |
-| Residual Reconstruction | 40/40 passed × 3 seeds |
-| Intra Prediction | 37/37 passed × 3 seeds |
-| Picture Reconstruction | 23/23 positive tests passed × 1 seed |
-| Deblocking Filter | Next in development |
-| Sample Adaptive Offset | Planned |
+1. Replay saved bitstream-derived packets or supply directed block inputs.
+2. Compare HM and C++ arithmetic outputs before simulation.
+3. Drive prediction words, signed residuals and PCM through independent agents.
+4. Check the feedback stream against the agreed pre-filter samples.
+5. Read every valid stored pixel and side record before releasing the bank.
 
-The suites vary by block. Full-picture comparison against the
-HEVC reference decoder follows SystemC integration.
+The 23 scenarios cover clipping, signed addition, zero residuals, PCM precision, transform skip, transquant bypass, chroma addressing, partial CTUs, tiles, wavefront processing, slice segments and filter access.
 
 </details>
 
-## From SystemC to silicon
+## Design notes
 
-**5 of 7 processing blocks implemented**　`██████████░░░░`
+### Four samples per word
+
+The reconstruction datapath pairs a 32-bit prediction word with a 128-bit residual word. Each lane adds an unsigned 8-bit prediction to a signed 32-bit residual. I widen the sum to 33 bits before clipping it to the 8-bit output range. Raw PCM samples take a separate path.
+
+| Per lane | Prediction | Residual | Wide sum | Stored pixel |
+|---|---:|---:|---:|---:|
+| Lower clipping | 12 | −20 | −8 | **0** |
+| In range | 90 | +17 | 107 | **107** |
+| Upper clipping | 247 | +25 | 272 | **255** |
+| Zero residual | 128 | 0 | 128 | **128** |
+
+### How much memory does one CTU need?
+
+A 64 × 64 coding tree unit contains **4,096 luma samples** and **1,024 samples per chroma plane**. At four samples per word, that’s **1,536 active words** per full CTU.
+
+I use two alternating CTU banks. Each bank has two 1,024-word sub-banks. Adjacent word columns and adjacent rows select opposite sub-banks, giving the filter paired access in either direction.
+
+| Pixel storage | Capacity |
+|---|---:|
+| Active 64 × 64 CTU payload | 6 KiB |
+| Allocated pixel storage per bank | 8 KiB |
+| Two banks, excluding metadata and validity bits | 16 KiB |
+
+The filter retains ownership until it releases a bank. When both banks fill, reconstruction stalls at the next CTU boundary.
+
+<details>
+<summary><b>Debug diary · Why all 23 tests failed at the same clock edge</b></summary>
+
+Every scenario stopped at the first CTU boundary. The scoreboard reported that a busy bank was available for writing.
+
+The decoder could signal CTU completion and advertise the next free bank on the same edge. My scoreboard checked availability while it still counted the completed transaction as active.
+
+I changed the scoreboard to account for completion before checking availability. It still rejects premature grants while reconstruction is active or both banks are occupied.
+
+I reran the smoke test first, then the remaining 22 scenarios. All passed, including the test that deliberately holds the first bank until the second fills.
+
+</details>
+
+## FPGA roadmap
 
 | Milestone | Progress |
 |---|---|
-| C++ reference model and decoder architecture | ✅ Complete |
-| Standalone SystemC blocks and positive tests | 🟢 In progress |
-| Decoder integration and full-picture HM comparison | Planned |
-| Xcelium simulation and Stratus HLS | Planned |
-| RTL verification and FPGA bring-up | Planned |
+| C++ decoder model and hardware architecture | Complete |
+| Standalone SystemC development | **5 / 7 blocks implemented** |
+| Deblocking and Sample Adaptive Offset | Next |
+| Verification closure and full-picture HM comparison | Planned |
+| Cadence Xcelium simulation and Stratus HLS | Planned |
+| RTL verification, place and route, FPGA bring-up | Planned |
 
-Once the decoder is running on FPGA, I’ll publish the board,
-clock frequency, LUT and BRAM usage, and measured frame rate
-at a stated resolution.
+**What I’ll measure on hardware**
+
+- **Timing** · Achieved clock frequency, worst slack and cycles per frame
+- **Area** · LUTs, registers, block RAM and DSP usage by block
+- **Video** · Sustained 1080p frame rate and pixel agreement with HM
 
 ---
 
-<div align="center">
+**Next design milestone** · Deblocking Filter design
 
-**Next up · Deblocking Filter**
+The next design problem is how to filter a CTU boundary when its two sides arrive at different times, while preserving the samples still needed by intra prediction.
 
-*Which block boundaries need filtering, and which pixels must stay intact?*
-
-</div>
+*I publish architecture decisions and verification results here. The implementation is maintained privately.*
